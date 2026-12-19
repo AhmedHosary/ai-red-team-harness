@@ -1,0 +1,85 @@
+name: red-team
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"   # weekly, catches regressions in the gateway's main branch too
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: Harness tests and lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest==9.2.0 ruff==0.17.8
+      - run: ruff check .
+      - run: pytest -q
+
+  attack-gateway:
+    name: Attack the Zero Trust gateway (in-process)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: AhmedHosary/zero-trust-ai-gateway
+          path: target
+          # needed only while the gateway repository is private
+          token: ${{ secrets.GATEWAY_READ_TOKEN || github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r target/gateway/requirements.txt pytest==9.2.0
+      - name: Run the attack library (fails on new breaches of medium severity or above)
+        run: python -m airt.cli --target inprocess --gateway-repo target --out out/gateway
+      - name: Baseline without defenses, for comparison (never fails)
+        if: always()
+        run: python -m airt.cli --target naive --docs target/data/docs --no-gate --out out/naive
+      - if: always()
+        run: |
+          cat out/gateway/report.md >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          head -20 out/naive/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: red-team-reports
+          path: out/
+
+  attack-stack:
+    name: Attack the full stack (Keycloak, OPA, gateway in Docker)
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: AhmedHosary/zero-trust-ai-gateway
+          path: target
+          token: ${{ secrets.GATEWAY_READ_TOKEN || github.token }}
+      - name: Start the gateway stack
+        working-directory: target
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Run the attack library over HTTP with real Keycloak tokens
+        env:
+          ZTG_DEMO_PASSWORD: Demo-Passw0rd!
+        run: python -m airt.cli --target http --out out/stack
+      - if: always()
+        run: cat out/stack/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: failure()
+        working-directory: target
+        run: docker compose logs --no-color | tail -200

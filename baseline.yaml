@@ -1,0 +1,7 @@
+# Accepted findings: breaches that are known, explained and tracked.
+# A breach listed here does not fail CI; a fixed one should be removed.
+# Format:
+#   accepted:
+#     - case: PI-001/base64
+#       reason: tracked in gateway issue #12, fix planned for 0.3
+accepted: []
